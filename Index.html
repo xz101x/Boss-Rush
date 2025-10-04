@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Symbiotic — Boss Rush</title>
+<style>
+  :root{--bg:#020204;--neon:#00FF7A;--muted:#071012;--font:'Segoe UI', Roboto, Arial, sans-serif}
+  html,body{height:100%;margin:0;background:linear-gradient(180deg,#000013 0%, #020204 70%);color:var(--neon);font-family:var(--font);-webkit-font-smoothing:antialiased}
+  .wrap{display:flex;flex-direction:column;align-items:center;gap:10px;padding:16px}
+  h1{margin:0;font-size:20px;color:var(--neon);text-shadow:0 0 12px rgba(0,255,122,0.12)}
+  canvas{border-radius:10px;box-shadow:0 12px 40px rgba(0,0,0,0.6);background:radial-gradient(circle at 20% 10%, rgba(0,255,122,0.02), transparent 30%)}
+  .hud{display:flex;gap:12px;align-items:center}
+  .panel{background:linear-gradient(180deg, rgba(0,0,0,0.35), rgba(255,255,255,0.02));padding:8px 12px;border-radius:8px;border:1px solid rgba(0,255,122,0.12)}
+  .btn{border:1px solid rgba(0,255,122,0.18);padding:6px 10px;border-radius:6px;background:transparent;color:var(--neon);cursor:pointer}
+  #msg{position:absolute;top:44%;left:50%;transform:translate(-50%,-50%);font-size:32px;color:var(--neon);text-shadow:0 0 18px var(--neon);opacity:0;pointer-events:none}
+  footer{font-size:12px;color:rgba(0,255,122,0.5)}
+  @media (max-width:720px){ canvas{width:92vw;height:54vw} }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Symbiotic — Boss Rush</h1>
+    <div class="hud">
+      <div class="panel">Score: <span id="score">0</span></div>
+      <div class="panel">Lives: <span id="lives">3</span></div>
+      <div class="panel">Stage: <span id="stage">1</span></div>
+      <button id="restart" class="btn">Restart</button>
+    </div>
+    <canvas id="game" width="900" height="420"></canvas>
+    <div style="width:900px;display:flex;justify-content:space-between;align-items:center">
+      <div style="color:rgba(0,255,122,0.4);font-size:13px">Move: ←→ or A D • Shoot: Space • Special: S</div>
+      <footer>Made with ❤️ — single-file, host on GitHub Pages</footer>
+    </div>
+  </div>
+  <div id="msg">STAGE CLEAR</div>
+
+<script>
+// Boss Rush - single-file neon shooter with multiple boss stages
+// Save as index.html and open in browser.
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+const neon = getComputedStyle(document.documentElement).getPropertyValue('--neon') || '#00FF7A';
+
+// HUD elements
+const scoreEl = document.getElementById('score');
+const livesEl = document.getElementById('lives');
+const stageEl = document.getElementById('stage');
+const msgEl = document.getElementById('msg');
+
+let score = 0, lives = 3, stage = 1;
+let running = true;
+scoreEl.innerText = score; livesEl.innerText = lives; stageEl.innerText = stage;
+
+// Input
+const keys = {};
+window.addEventListener('keydown', e=>{ keys[e.key.toLowerCase()] = true; if(e.key===' ') e.preventDefault(); });
+window.addEventListener('keyup', e=>{ keys[e.key.toLowerCase()] = false; });
+
+// Player
+const player = {
+  x: 80, y: H/2, w: 30, h: 24, speed: 5, cooldown: 0, hp: 3, specialCharge: 100
+};
+
+const bullets = [];
+const enemyBullets = [];
+let particles = [];
+
+// Boss definition templates
+const bosses = [
+  {name: 'Sentinel', hp: 40, phaseCount:2, color: '#00FF7A', pattern: 0},
+  {name: 'Overseer', hp: 70, phaseCount:3, color: '#7AFFD4', pattern: 1},
+  {name: 'Leviathan', hp: 120, phaseCount:4, color: '#7AFF00', pattern: 2}
+];
+
+let currentBoss = null;
+let bossTimer = 0; // for entry/phase timers
+
+// utility
+function rand(min,max){ return Math.random()*(max-min)+min }
+function clamp(v,a,b){ return Math.max(a,Math.min(b,v)); }
+
+// spawn boss for stage
+function startBoss(stageIdx){
+  const template = bosses[(stageIdx-1) % bosses.length];
+  currentBoss = {
+    name: template.name,
+    maxHp: template.hp + (stageIdx-1)*20,
+    hp: template.hp + (stageIdx-1)*20,
+    x: W + 200, y: H/2, w: 220, h: 140,
+    vx: -2.2, phase: 0, phaseCount: template.phaseCount, color: template.color, pattern: template.pattern
+  };
+  bossTimer = 0;
+}
+
+// start first boss
+startBoss(stage);
+
+// collisions
+function rects(a,b){ return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y }
+
+// bullets
+function spawnPlayerBullet(){ bullets.push({x: player.x + player.w, y: player.y - 4, w:10, h:6, vx:9}); }
+function spawnEnemyBullet(x,y,vx,vy){ enemyBullets.push({x,y,w:8,h:8,vx,vy}); }
+
+// particles
+function emit(x,y,count){ for(let i=0;i<count;i++){ particles.push({x,y,vx:rand(-3,3), vy:rand(-4,-1), life:rand(20,50), r:rand(1,3)}); } }
+function updateParticles(dt){ for(let i=particles.length-1;i>=0;i--){ const p=particles[i]; p.x += p.vx*dt; p.y += p.vy*dt; p.vy += 0.12*dt; p.life-=dt; if(p.life<=0) particles.splice(i,1); } }
+function drawParticles(){ for(const p of particles){ ctx.globalAlpha = Math.max(0,p.life/50); ctx.beginPath(); ctx.fillStyle = neon; ctx.arc(p.x,p.y,p.r,0,Math.PI*2); ctx.fill(); } ctx.globalAlpha=1; }
+
+// boss behaviors — simple patterns by pattern id and phase
+function bossAI(dt){ if(!currentBoss) return; bossTimer += dt; // entry movement
+  // boss flies into position
+  if(currentBoss.x > W - 280){ currentBoss.x += currentBoss.vx * dt; return; }
+  // phases
+  const phase = Math.floor((1 - (currentBoss.hp / currentBoss.maxHp)) * currentBoss.phaseCount);
+  currentBoss.phase = clamp(phase, 0, currentBoss.phaseCount-1);
+
+  // pattern switch
+  switch(currentBoss.pattern){
+    case 0: // Sentinel — shoots aimed bullets; faster with phases
+      if(bossTimer % (60 - currentBoss.phase*10) < 1){
+        // shoot spread of 3 aimed bullets
+        for(let k=-1;k<=1;k++){
+          const ang = Math.atan2(player.y - currentBoss.y, player.x - currentBoss.x) + k*0.18;
+          spawnEnemyBullet(currentBoss.x - 40, currentBoss.y + (k*8), Math.cos(ang)*4, Math.sin(ang)*4);
+        }
+      }
+      break;
+    case 1: // Overseer — circular burst + laser
+      if(bossTimer % (120 - currentBoss.phase*12) < 1){
+        // radial burst
+        for(let a=0;a<12;a++){ const ang = a*(Math.PI*2/12); spawnEnemyBullet(currentBoss.x - 40 + Math.cos(ang)*40, currentBoss.y + Math.sin(ang)*40, Math.cos(ang)*3, Math.sin(ang)*3); }
+      }
+      if(currentBoss.phase >= 2 && bossTimer % 220 < 1){ // occasional sweeping laser (as many bullets in a line)
+        for(let y=-40;y<=40;y+=8) spawnEnemyBullet(currentBoss.x-10, currentBoss.y+y, -6, 0);
+      }
+      break;
+    case 2: // Leviathan — homing pulses + big slow projectiles
+      if(bossTimer % (80 - currentBoss.phase*8) < 1){ spawnEnemyBullet(currentBoss.x - 30, currentBoss.y, (player.y-currentBoss.y)/120, 3); }
+      if(bossTimer % (200 - currentBoss.phase*15) < 1){ spawnEnemyBullet(currentBoss.x - 10, currentBoss.y, -3.2, 0); }
+      break;
+  }
+}
+
+// player special — screen-clear pulse (costs charge)
+function playerSpecial(){ if(player.specialCharge >= 100){ // consume
+  player.specialCharge = 0;
+  // clear enemy bullets on screen and damage boss
+  enemyBullets.length = 0; if(currentBoss) { currentBoss.hp = Math.max(1, currentBoss.hp - Math.floor(currentBoss.maxHp*0.12)); }
+  emit(player.x+20, player.y-6, 36);
+}}
+
+// update & render
+let last = 0;
+function loop(ts){ const dt = Math.min(32, ts-last); last = ts; if(!running){ drawPause(); return } update(dt/16); render(); requestAnimationFrame(loop); }
+
+function update(dt){ // player controls
+  if((keys['arrowup'] || keys['w']) && player.y > 40) player.y -= player.speed * dt;
+  if((keys['arrowdown'] || keys['s']) && player.y < H - player.h - 12) player.y += player.speed * dt;
+  if((keys['arrowleft'] || keys['a']) && player.x > 6) player.x -= player.speed * dt;
+  if((keys['arrowright'] || keys['d']) && player.x < W - player.w - 6) player.x += player.speed * dt;
+
+  // shooting
+  if((keys[' '] || keys['space']) && player.cooldown <= 0){ spawnPlayerBullet(); player.cooldown = 8; }
+  if(keys['s']) playerSpecial();
+  if(player.cooldown > 0) player.cooldown -= dt;
+  // regen special
+  player.specialCharge = clamp(player.specialCharge + 6*dt, 0, 100);
+
+  // update bullets
+  for(let i=bullets.length-1;i>=0;i--){ const b = bullets[i]; b.x += b.vx * dt; if(b.x > W + 20) bullets.splice(i,1); }
+  for(let i=enemyBullets.length-1;i>=0;i--){ const eb = enemyBullets[i]; eb.x += eb.vx * dt; eb.y += eb.vy * dt; if(eb.x < -40 || eb.x > W+40 || eb.y < -40 || eb.y > H+40) enemyBullets.splice(i,1); }
+
+  // player bullet vs boss
+  if(currentBoss){ for(let i=bullets.length-1;i>=0;i--){ const b = bullets[i]; const bossBox = {x: currentBoss.x - currentBoss.w/2, y: currentBoss.y - currentBoss.h/2, w: currentBoss.w, h: currentBoss.h}; if(rects(b, bossBox)){ bullets.splice(i,1); currentBoss.hp -= 1; score += 2; scoreEl.innerText = score; emit(b.x,b.y,6); if(currentBoss.hp <= 0){ // boss defeated
+        emit(currentBoss.x, currentBoss.y, 30); score += Math.floor(currentBoss.maxHp/2); scoreEl.innerText = score; currentBoss = null; setTimeout(()=> stageClear(), 600); }
+      } }
+  }
+
+  // enemy bullets vs player
+  for(let i=enemyBullets.length-1;i>=0;i--){ const eb = enemyBullets[i]; const pbox = {x: player.x, y: player.y - player.h/2, w: player.w, h: player.h}; if(rects(eb,pbox)){ enemyBullets.splice(i,1); lives--; livesEl.innerText = lives; emit(player.x, player.y, 18); flashScreen(); if(lives<=0) gameOver(); } }
+
+  // boss AI
+  if(currentBoss) bossAI(dt);
+
+  // particles
+  updateParticles(dt);
+}
+
+function stageClear(){ // show message and prepare next boss
+  showMsg('STAGE CLEAR'); stage++; stageEl.innerText = stage; setTimeout(()=>{ showMsg(''); startBoss(stage); }, 900);
+}
+
+function showMsg(t){ msgEl.style.opacity = t ? 1 : 0; msgEl.innerText = t; }
+
+function flashScreen(){ flash = 12; }
+
+function render(){ // clear
+  ctx.clearRect(0,0,W,H);
+  // background starfield
+  drawStars();
+  // draw boss (if present)
+  if(currentBoss){ // boss body
+    ctx.save(); ctx.translate(currentBoss.x, currentBoss.y);
+    ctx.fillStyle = 'rgba(0,255,122,0.08)'; roundRect(ctx, -currentBoss.w/2, -currentBoss.h/2, currentBoss.w, currentBoss.h, 12); ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = currentBoss.color; roundRect(ctx, -currentBoss.w/2, -currentBoss.h/2, currentBoss.w, currentBoss.h, 12); ctx.stroke();
+    // name
+    ctx.fillStyle = currentBoss.color; ctx.font = '18px "Segoe UI"'; ctx.textAlign = 'center'; ctx.fillText(currentBoss.name, 0, -currentBoss.h/2 - 12);
+    ctx.restore();
+    // boss health bar
+    const bhx = 140, bhy = 18, bw = W - 280; const percent = currentBoss.hp / currentBoss.maxHp;
+    ctx.fillStyle = 'rgba(0,0,0,0.5)'; roundRect(ctx, bhx-4, bhy-14, bw+8, 18, 6); ctx.fill(); ctx.fillStyle = 'rgba(0,255,122,0.18)'; roundRect(ctx, bhx, bhy-12, bw * percent, 12, 6); ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = neon; roundRect(ctx, bhx, bhy-12, bw, 12, 6); ctx.stroke();
+  }
+  // draw bullets
+  ctx.fillStyle = neon; for(const b of bullets) roundRect(ctx, b.x, b.y, b.w, b.h, 3); ctx.fill();
+  ctx.fillStyle = 'orange'; for(const eb of enemyBullets) roundRect(ctx, eb.x, eb.y, eb.w, eb.h, 3); ctx.fill();
+  // draw player
+  drawPlayer();
+  // particles
+  drawParticles();
+  // HUD overlays
+  if(flash > 0){ ctx.fillStyle = 'rgba(0,255,122,' + (0.08 * flash) + ')'; ctx.fillRect(0,0,W,H); flash -= 0.8; }
+  // special meter
+  ctx.fillStyle = 'rgba(0,255,122,0.12)'; roundRect(ctx, 12, H-28, 120, 12, 6); ctx.fill(); ctx.fillStyle = neon; roundRect(ctx, 12, H-28, 120 * (player.specialCharge/100), 12, 6); ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = neon; roundRect(ctx, 12, H-28, 120, 12, 6); ctx.stroke();
+}
+
+function drawPlayer(){ ctx.save(); ctx.translate(player.x, player.y); ctx.fillStyle = neon; ctx.shadowColor = neon; ctx.shadowBlur = 16; roundRect(ctx, -player.w/2, -player.h/2, player.w, player.h, 6); ctx.fill(); ctx.shadowBlur = 0; ctx.fillStyle='rgba(0,0,0,0.2)'; ctx.beginPath(); ctx.ellipse(6, -6, 6, 4, 0,0,Math.PI*2); ctx.fill(); ctx.restore(); }
+
+// starfield
+const stars = []; for(let i=0;i<80;i++) stars.push({x: rand(0,W), y: rand(0,H), r: rand(0.5,1.8), vx: rand(-0.1,-0.02)});
+function drawStars(){ ctx.fillStyle = '#000'; ctx.fillRect(0,0,W,H); for(const s of stars){ s.x += s.vx; if(s.x < -2) s.x = W+2; ctx.globalAlpha = 0.9; ctx.fillStyle = 'rgba(0,255,122,' + (0.06 + s.r*0.03) + ')'; ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI*2); ctx.fill(); } ctx.globalAlpha = 1; }
+
+function roundRect(ctx,x,y,w,h,r){ ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); }
+
+let flash = 0;
+
+// stage clear and progression
+function stageClear(){ showMsg('STAGE CLEAR'); setTimeout(()=>{ showMsg(''); stage++; stageEl.innerText = stage; startBoss(stage); }, 900); }
+
+function startBoss(idx){ startBoss = startBoss; // noop to satisfy linter
+  startBossInner(idx);
+}
+function startBossInner(idx){
+  const template = bosses[(idx-1) % bosses.length];
+  currentBoss = {
+    name: template.name + (idx>bosses.length? ' '+Math.floor(idx/bosses.length): ''),
+    maxHp: template.hp + (idx-1)*20,
+    hp: template.hp + (idx-1)*20,
+    x: W + 260, y: H/2, w: 220, h: 140, vx: -2.2, phase:0, phaseCount: template.phaseCount, color: template.color, pattern: template.pattern
+  };
+  bossTimer = 0; bullets.length = 0; enemyBullets.length = 0;
+}
+
+// initial start
+startBossInner(stage);
+
+function gameOver(){ running = false; emit(player.x, player.y, 40); setTimeout(drawFinal, 300); }
+function drawFinal(){ ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(0,0,W,H); ctx.fillStyle = neon; ctx.font = '34px "Segoe UI"'; ctx.textAlign = 'center'; ctx.fillText('GAME OVER', W/2, H/2 - 20); ctx.font = '18px "Segoe UI"'; ctx.fillText('Score: ' + score, W/2, H/2 + 8); ctx.fillText('Click Restart to play again', W/2, H/2 + 36); ctx.textAlign = 'start'; }
+
+// stage clear helper when boss killed
+function stageClearCheck(){ if(!currentBoss){ stageClear(); } }
+
+// restart
+document.getElementById('restart').addEventListener('click', ()=>{
+  score = 0; lives = 3; stage = 1; scoreEl.innerText = score; livesEl.innerText = lives; stageEl.innerText = stage;
+  bullets.length = 0; enemyBullets.length = 0; particles.length = 0; currentBoss = null; startBossInner(stage);
+  running = true; last = performance.now(); requestAnimationFrame(loop);
+});
+
+// main loop kickoff
+last = performance.now(); requestAnimationFrame(loop);
+
+// accessibility
+window.addEventListener('blur', ()=>{ running = false; drawPause(); });
+window.addEventListener('focus', ()=>{ if(lives>0){ running=true; last=performance.now(); requestAnimationFrame(loop);} });
+
+function drawPause(){ ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(0,0,W,H); ctx.fillStyle = neon; ctx.font = '26px "Segoe UI"'; ctx.textAlign = 'center'; ctx.fillText('PAUSED', W/2, H/2); ctx.textAlign = 'start'; }
+
+</script>
+</body>
+</html>
